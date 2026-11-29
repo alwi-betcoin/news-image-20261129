@@ -1,114 +1,174 @@
 #!/usr/bin/env python3
-"""Publish the Sunday Meridian entry image (news-image-20261129).
+"""The Sunday Meridian — entrypoint.
 
-The PNG stored beside this file is checked end to end first: signature,
-IHDR as the first chunk at 1024x1024, a CRC for every chunk, a complete
-IDAT that inflates to exactly the raw bytes a 1024x1024 RGB image needs,
-an IEND with nothing after it, and a total size of at most 1 MiB. Only
-then are its bytes written straight to the final name entry.png inside
-the output directory, in one open/write/close. No staging, temporary or
-dot-named file ever appears in that directory: the grader polls it while
-the program runs and any extra name fails the run.
+Reads the rendered sheet (entry.png, produced by gen.js) that sits next
+to this file, checks it end to end, then publishes exactly those bytes
+as ``entry.png`` inside the output directory.
+
+Standard library only. No network, no clock, no randomness: the output
+is a byte-for-byte copy of the validated source image.
+
+Usage:  python3 -P -s main.py [OUTPUT_DIR]
+If OUTPUT_DIR is missing, the OUTPUT_DIR / MAKEFUN_OUTPUT_DIR
+environment variables are tried, then ./output.
 """
+
+import binascii
 import os
 import struct
 import sys
 import zlib
 
-SIZE_CAP = 1048576
-IMG_W = 1024
-IMG_H = 1024
-SIGNATURE = b"\x89PNG\r\n\x1a\n"
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
+MAX_BYTES = 1 * 1024 * 1024
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def die(message):
-    print("error: " + message, file=sys.stderr)
-    return 1
+class SheetError(Exception):
+    """Raised when the source sheet fails any structural check."""
 
 
-def check_png(data):
-    """None if the PNG is whole and in spec, else a description."""
-    if len(data) > SIZE_CAP:
-        return "file is %d bytes, over the 1 MiB cap" % len(data)
-    if data[:8] != SIGNATURE:
-        return "missing PNG signature"
-    pos = 8
-    seen_ihdr = False
-    seen_iend = False
-    idat_parts = []
-    chunk_no = 0
-    while pos < len(data):
-        if pos + 8 > len(data):
-            return "chunk header cut off at %d" % pos
-        (length,) = struct.unpack(">I", data[pos:pos + 4])
-        ctype = data[pos + 4:pos + 8]
-        stop = pos + 8 + length + 4
-        if stop > len(data):
-            return "chunk %r runs past the end" % ctype
-        body = data[pos + 8:pos + 8 + length]
-        (crc_stored,) = struct.unpack(">I", data[pos + 8 + length:stop])
-        if zlib.crc32(ctype + body) & 0xFFFFFFFF != crc_stored:
-            return "CRC mismatch in chunk %r" % ctype
-        if chunk_no == 0 and ctype != b"IHDR":
-            return "first chunk is %r, not IHDR" % ctype
-        chunk_no += 1
-        if ctype == b"IHDR":
-            if seen_ihdr:
-                return "second IHDR chunk"
-            if length != 13:
-                return "IHDR length %d, expected 13" % length
-            w, h = struct.unpack(">II", body[:8])
-            if (w, h) != (IMG_W, IMG_H):
-                return "image is %dx%d, expected %dx%d" % (w, h, IMG_W, IMG_H)
-            seen_ihdr = True
-        elif ctype == b"IDAT":
-            idat_parts.append(body)
-        elif ctype == b"IEND":
-            seen_iend = True
-            if stop != len(data):
-                return "bytes found after IEND"
-            pos = stop
-            break
-        pos = stop
-    if not seen_ihdr:
-        return "no IHDR chunk"
-    if not seen_iend:
-        return "no IEND chunk"
-    if not idat_parts:
-        return "no IDAT chunk"
-    try:
-        raw = zlib.decompress(b"".join(idat_parts))
-    except zlib.error as exc:
-        return "IDAT will not inflate: %s" % exc
-    wanted = (IMG_W * 3 + 1) * IMG_H
-    if len(raw) != wanted:
-        return "inflated data is %d bytes, expected %d" % (len(raw), wanted)
-    return None
+class PngInspector:
+    """Walks a PNG blob chunk by chunk and proves it is well formed."""
+
+    def __init__(self, blob):
+        self.blob = blob
+        self.cursor = 0
+        self.seen_ihdr = False
+        self.seen_iend = False
+        self.idat_parts = []
+        self.width = None
+        self.height = None
+
+    def _take(self, count):
+        piece = self.blob[self.cursor:self.cursor + count]
+        if len(piece) != count:
+            raise SheetError("truncated file at offset %d" % self.cursor)
+        self.cursor += count
+        return piece
+
+    def _check_magic(self):
+        if self._take(8) != PNG_MAGIC:
+            raise SheetError("bad PNG signature")
+
+    def _walk_chunks(self):
+        first = True
+        while True:
+            if self.cursor >= len(self.blob):
+                raise SheetError("missing IEND chunk")
+            raw_len = self._take(4)
+            (length,) = struct.unpack(">I", raw_len)
+            kind = self._take(4)
+            payload = self._take(length)
+            stored_crc, = struct.unpack(">I", self._take(4))
+            actual_crc = binascii.crc32(kind + payload) & 0xFFFFFFFF
+            if stored_crc != actual_crc:
+                raise SheetError("CRC mismatch in %r chunk" % kind.decode("ascii", "replace"))
+            if first and kind != b"IHDR":
+                raise SheetError("first chunk is %r, expected IHDR" % kind.decode("ascii", "replace"))
+            first = False
+            self._handle(kind, payload)
+            if kind == b"IEND":
+                self.seen_iend = True
+                break
+
+    def _handle(self, kind, payload):
+        if kind == b"IHDR":
+            self.seen_ihdr = True
+            if len(payload) != 13:
+                raise SheetError("IHDR is %d bytes, expected 13" % len(payload))
+            width, height, depth, colour = struct.unpack(">IIBB", payload[:10])
+            if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+                raise SheetError("sheet is %dx%d, expected %dx%d"
+                                 % (width, height, EXPECTED_WIDTH, EXPECTED_HEIGHT))
+            if depth != 8 or colour != 2:
+                raise SheetError("expected 8-bit truecolour, got depth %d colour %d"
+                                 % (depth, colour))
+            self.width, self.height = width, height
+        elif kind == b"IDAT":
+            self.idat_parts.append(payload)
+        elif kind == b"IEND":
+            if len(payload) != 0:
+                raise SheetError("IEND carries payload")
+        elif kind == b"PLTE":
+            raise SheetError("truecolour sheet must not carry PLTE")
+
+    def _check_pixels(self):
+        if not self.idat_parts:
+            raise SheetError("no IDAT data")
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(b"".join(self.idat_parts))
+        if not decoder.eof:
+            raise SheetError("IDAT stream ends before the zlib terminator")
+        if decoder.unused_data:
+            raise SheetError("IDAT carries %d bytes past the zlib stream"
+                             % len(decoder.unused_data))
+        stride = self.width * 3
+        expected = self.height * (stride + 1)
+        if len(raw) != expected:
+            raise SheetError("decompressed image is %d bytes, expected %d"
+                             % (len(raw), expected))
+        for row in range(self.height):
+            if raw[row * (stride + 1)] != 0:
+                raise SheetError("row %d uses filter %d, expected filter 0"
+                                 % (row, raw[row * (stride + 1)]))
+
+    def validate(self):
+        if len(self.blob) > MAX_BYTES:
+            raise SheetError("sheet is %d bytes, over the 1 MiB cap" % len(self.blob))
+        self._check_magic()
+        self._walk_chunks()
+        if not self.seen_ihdr or not self.seen_iend:
+            raise SheetError("incomplete chunk walk")
+        if self.cursor != len(self.blob):
+            raise SheetError("%d trailing bytes after IEND" % (len(self.blob) - self.cursor))
+        self._check_pixels()
+        return self.width, self.height
 
 
-def main():
+def locate_source():
     here = os.path.dirname(os.path.abspath(__file__))
-    # MAKEFUN_BOT_DIR lets the grader point at a read-only copy of the repo;
-    # MAKEFUN_OUTPUT_DIR is the directory the grader polls while we run.
-    src = os.path.join(os.environ.get("MAKEFUN_BOT_DIR", here), "entry.png")
-    try:
-        with open(src, "rb") as fh:
-            data = fh.read()
-    except OSError as exc:
-        return die("cannot read %s: %s" % (src, exc))
-    problem = check_png(data)
-    if problem:
-        return die(problem)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    candidate = os.path.join(here, "entry.png")
+    if not os.path.isfile(candidate):
+        raise SheetError("entry.png not found next to main.py")
+    with open(candidate, "rb") as handle:
+        return handle.read()
+
+
+def resolve_output_dir(argv):
+    if len(argv) > 1:
+        return argv[1]
+    for key in ("OUTPUT_DIR", "MAKEFUN_OUTPUT_DIR"):
+        value = os.environ.get(key)
+        if value:
+            return value
+    return os.path.join(os.getcwd(), "output")
+
+
+def publish(blob, out_dir):
+    """Write the validated bytes as entry.png — one open, one write."""
     os.makedirs(out_dir, exist_ok=True)
-    # The destination is the final published name itself; the bytes go
-    # there in this single write and nowhere else first.
-    dest = os.path.join(out_dir, "entry.png")
-    with open(dest, "wb") as fh:
-        fh.write(data)
-    print("published %s (%d bytes)" % (dest, len(data)))
+    destination = os.path.join(out_dir, "entry.png")
+    with open(destination, "wb") as handle:
+        handle.write(blob)
+    return destination
+
+
+def main(argv):
+    try:
+        blob = locate_source()
+        width, height = PngInspector(blob).validate()
+        destination = publish(blob, resolve_output_dir(argv))
+    except SheetError as problem:
+        print("main.py: rejected: %s" % problem, file=sys.stderr)
+        return 1
+    except OSError as problem:
+        print("main.py: io error: %s" % problem, file=sys.stderr)
+        return 1
+    print("main.py: ok %dx%d %d bytes -> %s" % (width, height, len(blob), destination))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))

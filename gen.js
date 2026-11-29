@@ -1,335 +1,652 @@
-// The Sunday Meridian — one-image summary of Sunday 29 November 2026.
-// Deterministic Node stdlib generator: own 5x7 bitmap font, own PNG encoder.
-// No network, no packages; two runs produce byte-identical entry.png.
 'use strict';
-const fs = require('fs');
-const zlib = require('zlib');
+/*
+ * The Sunday Meridian — front page for Sunday 29 November 2026.
+ * Node stdlib only. Renders 43 stories onto a 1024x1024 sheet and
+ * writes entry.png next to this file. Fully deterministic: two runs
+ * produce byte-identical output.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
 
-const W = 1024, H = 1024;
-const px = new Uint8Array(W * H * 3);
-function setPx(x, y, c) {
-  if (x < 0 || y < 0 || x >= W || y >= H) return;
-  const i = (y * W + x) * 3;
-  px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2];
+/* ------------------------------------------------------------------ */
+/* Canvas: a plain RGB byte buffer plus a handful of paint helpers.   */
+/* ------------------------------------------------------------------ */
+const SHEET_W = 1024;
+const SHEET_H = 1024;
+const canvas = Buffer.alloc(SHEET_W * SHEET_H * 3);
+
+const PAPER = [248, 243, 232];
+const INK = [24, 24, 30];
+const RED = [178, 34, 34];
+const BLUE = [31, 68, 120];
+const TEAL = [18, 110, 105];
+const GOLD = [196, 148, 44];
+const SKY = [178, 214, 232];
+const SAND = [232, 214, 170];
+const LEAF = [74, 128, 66];
+const SEA = [196, 224, 232];
+const LAND = [206, 196, 150];
+
+function paintPixel(px, py, rgb) {
+  if (px < 0 || py < 0 || px >= SHEET_W || py >= SHEET_H) return;
+  const off = (py * SHEET_W + px) * 3;
+  canvas[off] = rgb[0];
+  canvas[off + 1] = rgb[1];
+  canvas[off + 2] = rgb[2];
 }
-function rect(x, y, w, h, c) { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) setPx(i, j, c); }
-function frame(x, y, w, h, c, t) { rect(x, y, w, t, c); rect(x, y + h - t, w, t, c); rect(x, y, t, h, c); rect(x + w - t, y, t, h, c); }
-function line(x0, y0, x1, y1, c, t) {
-  const dx = x1 - x0, dy = y1 - y0, n = Math.max(Math.abs(dx), Math.abs(dy), 1);
-  for (let s = 0; s <= n; s++) {
-    const x = Math.round(x0 + dx * s / n), y = Math.round(y0 + dy * s / n);
-    for (let a = 0; a < (t || 1); a++) for (let b = 0; b < (t || 1); b++) setPx(x + a, y + b, c);
+
+function paintBox(bx, by, bw, bh, rgb) {
+  const x0 = Math.max(0, bx), y0 = Math.max(0, by);
+  const x1 = Math.min(SHEET_W, bx + bw), y1 = Math.min(SHEET_H, by + bh);
+  for (let yy = y0; yy < y1; yy++) {
+    for (let xx = x0; xx < x1; xx++) paintPixel(xx, yy, rgb);
   }
 }
-function disc(cx, cy, r, c) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r) setPx(cx + i, cy + j, c); }
-function tri(x0, y0, x1, y1, x2, y2, c) {
-  const minx = Math.min(x0, x1, x2), maxx = Math.max(x0, x1, x2), miny = Math.min(y0, y1, y2), maxy = Math.max(y0, y1, y2);
-  const d = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0); if (!d) return;
-  for (let y = miny; y <= maxy; y++) for (let x = minx; x <= maxx; x++) {
-    const a = ((x - x0) * (y2 - y0) - (y - y0) * (x2 - x0)) / d;
-    const b = ((x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)) / d;
-    if (a >= 0 && b >= 0 && a + b <= 1) setPx(x, y, c);
+
+function paintDisc(cx, cy, r, rgb) {
+  for (let yy = -r; yy <= r; yy++) {
+    for (let xx = -r; xx <= r; xx++) {
+      if (xx * xx + yy * yy <= r * r) paintPixel(cx + xx, cy + yy, rgb);
+    }
   }
 }
 
-// ---- 5x7 bitmap font ----
-const F = {
- 'A':[14,17,17,31,17,17,17],'B':[30,17,17,30,17,17,30],'C':[14,17,16,16,16,17,14],'D':[30,17,17,17,17,17,30],
- 'E':[31,16,16,30,16,16,31],'F':[31,16,16,30,16,16,16],'G':[14,17,16,23,17,17,15],'H':[17,17,17,31,17,17,17],
- 'I':[14,4,4,4,4,4,14],'J':[7,2,2,2,2,18,12],'K':[17,18,20,24,20,18,17],'L':[16,16,16,16,16,16,31],
- 'M':[17,27,21,21,17,17,17],'N':[17,25,21,19,17,17,17],'O':[14,17,17,17,17,17,14],'P':[30,17,17,30,16,16,16],
- 'Q':[14,17,17,17,21,18,13],'R':[30,17,17,30,20,18,17],'S':[15,16,16,14,1,1,30],'T':[31,4,4,4,4,4,4],
- 'U':[17,17,17,17,17,17,14],'V':[17,17,17,17,17,10,4],'W':[17,17,17,21,21,27,17],'X':[17,10,4,4,4,10,17],
- 'Y':[17,10,4,4,4,4,4],'Z':[31,1,2,4,8,16,31],
- '0':[14,17,19,21,25,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[31,2,4,2,1,17,14],
- '4':[2,6,10,18,31,2,2],'5':[31,16,30,1,1,17,14],'6':[6,8,16,30,17,17,14],'7':[31,1,2,4,8,8,8],
- '8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,2,12],
- ' ':[0,0,0,0,0,0,0],'.':[0,0,0,0,0,12,12],',':[0,0,0,0,12,4,8],"'":[4,4,8,0,0,0,0],
- '-':[0,0,0,31,0,0,0],':':[0,12,12,0,12,12,0],'/':[1,1,2,4,8,16,16],'(':[2,4,8,8,8,4,2],
- ')':[8,4,2,2,2,4,8],'$':[4,15,20,14,5,30,4],'%':[24,25,2,4,8,19,3],'+':[0,4,4,31,4,4,0],
- '!':[4,4,4,4,4,0,4],'?':[14,17,1,2,4,0,4],'&':[12,18,20,8,21,18,13],';':[0,12,12,0,12,4,8],
- '*':[0,4,21,14,21,4,0],'=':[0,0,31,0,31,0,0],'#':[10,10,31,10,31,10,10]
+function paintRing(cx, cy, r, rgb) {
+  for (let deg = 0; deg < 360; deg += 2) {
+    const a = (deg * Math.PI) / 180;
+    paintPixel(Math.round(cx + r * Math.cos(a)), Math.round(cy + r * Math.sin(a)), rgb);
+  }
+}
+
+/* Isosceles triangle: apex at (ax, ay), base spanning bw at ay + bh. */
+function paintTri(ax, ay, bw, bh, rgb) {
+  for (let row = 0; row < bh; row++) {
+    const half = ((bw / 2) * row) / bh;
+    const y = ay + row;
+    for (let xx = Math.round(ax - half); xx <= Math.round(ax + half); xx++) {
+      paintPixel(xx, y, rgb);
+    }
+  }
+}
+
+/* Bresenham segment. */
+function paintStroke(x0, y0, x1, y1, rgb) {
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy, cx = x0, cy = y0;
+  for (;;) {
+    paintPixel(cx, cy, rgb);
+    if (cx === x1 && cy === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; cx += sx; }
+    if (e2 <= dx) { err += dx; cy += sy; }
+  }
+}
+
+function paintFrame(bx, by, bw, bh, rgb, thick) {
+  paintBox(bx, by, bw, thick, rgb);
+  paintBox(bx, by + bh - thick, bw, thick, rgb);
+  paintBox(bx, by, thick, bh, rgb);
+  paintBox(bx + bw - thick, by, thick, bh, rgb);
+}
+
+/* ------------------------------------------------------------------ */
+/* Bitmap type. Every glyph is seven rows of '#' (ink) and ' ' (gap). */
+/* Text is upper-cased at draw time, so only capitals are defined.    */
+/* ------------------------------------------------------------------ */
+const GLYPHS = {
+  A: [' ### ', '#   #', '#   #', '#####', '#   #', '#   #', '#   #'],
+  B: ['#### ', '#   #', '#   #', '#### ', '#   #', '#   #', '#### '],
+  C: [' ### ', '#   #', '#    ', '#    ', '#    ', '#   #', ' ### '],
+  D: ['#### ', '#   #', '#   #', '#   #', '#   #', '#   #', '#### '],
+  E: ['#####', '#    ', '#    ', '#### ', '#    ', '#    ', '#####'],
+  F: ['#####', '#    ', '#    ', '#### ', '#    ', '#    ', '#    '],
+  G: [' ### ', '#   #', '#    ', '#  ##', '#   #', '#   #', ' ### '],
+  H: ['#   #', '#   #', '#   #', '#####', '#   #', '#   #', '#   #'],
+  I: [' ### ', '  #  ', '  #  ', '  #  ', '  #  ', '  #  ', ' ### '],
+  J: ['  ###', '   # ', '   # ', '   # ', '   # ', '#  # ', ' ##  '],
+  K: ['#   #', '#  # ', '# #  ', '##   ', '# #  ', '#  # ', '#   #'],
+  L: ['#    ', '#    ', '#    ', '#    ', '#    ', '#    ', '#####'],
+  M: ['#   #', '## ##', '# # #', '# # #', '#   #', '#   #', '#   #'],
+  N: ['#   #', '##  #', '# # #', '#  ##', '#   #', '#   #', '#   #'],
+  O: [' ### ', '#   #', '#   #', '#   #', '#   #', '#   #', ' ### '],
+  P: ['#### ', '#   #', '#   #', '#### ', '#    ', '#    ', '#    '],
+  Q: [' ### ', '#   #', '#   #', '#   #', '# # #', '#  # ', '  ## '],
+  R: ['#### ', '#   #', '#   #', '#### ', '# #  ', '#  # ', '#   #'],
+  S: [' ####', '#    ', '#    ', ' ### ', '    #', '    #', '#### '],
+  T: ['#####', '  #  ', '  #  ', '  #  ', '  #  ', '  #  ', '  #  '],
+  U: ['#   #', '#   #', '#   #', '#   #', '#   #', '#   #', ' ### '],
+  V: ['#   #', '#   #', '#   #', '#   #', '#   #', ' # # ', '  #  '],
+  W: ['#   #', '#   #', '#   #', '# # #', '# # #', '## ##', '#   #'],
+  X: ['#   #', '#   #', ' # # ', '  #  ', ' # # ', '#   #', '#   #'],
+  Y: ['#   #', '#   #', ' # # ', '  #  ', '  #  ', '  #  ', '  #  '],
+  Z: ['#####', '    #', '   # ', '  #  ', ' #   ', '#    ', '#####'],
+  '0': [' ### ', '#  ##', '# # #', '##  #', '#   #', '#   #', ' ### '],
+  '1': ['  #  ', ' ##  ', '  #  ', '  #  ', '  #  ', '  #  ', ' ### '],
+  '2': [' ### ', '#   #', '    #', '   # ', '  #  ', ' #   ', '#####'],
+  '3': ['#### ', '    #', '    #', ' ### ', '    #', '    #', '#### '],
+  '4': ['   # ', '  ## ', ' # # ', '#  # ', '#####', '   # ', '   # '],
+  '5': ['#####', '#    ', '#### ', '    #', '    #', '#   #', ' ### '],
+  '6': [' ### ', '#    ', '#    ', '#### ', '#   #', '#   #', ' ### '],
+  '7': ['#####', '    #', '   # ', '   # ', '  #  ', '  #  ', '  #  '],
+  '8': [' ### ', '#   #', '#   #', ' ### ', '#   #', '#   #', ' ### '],
+  '9': [' ### ', '#   #', '#   #', ' ####', '    #', '    #', ' ### '],
+  ' ': ['     ', '     ', '     ', '     ', '     ', '     ', '     '],
+  '.': ['     ', '     ', '     ', '     ', '     ', ' ##  ', ' ##  '],
+  ',': ['     ', '     ', '     ', '     ', '  #  ', '  #  ', ' #   '],
+  ':': ['     ', '  #  ', '  #  ', '     ', '  #  ', '  #  ', '     '],
+  ';': ['     ', '  #  ', '  #  ', '     ', '  #  ', '  #  ', ' #   '],
+  '!': ['  #  ', '  #  ', '  #  ', '  #  ', '  #  ', '     ', '  #  '],
+  '?': [' ### ', '#   #', '    #', '   # ', '  #  ', '     ', '  #  '],
+  '-': ['     ', '     ', '     ', '#####', '     ', '     ', '     '],
+  '/': ['    #', '    #', '   # ', '  #  ', '  #  ', ' #   ', '#    '],
+  '(': ['   # ', '  #  ', ' #   ', ' #   ', ' #   ', '  #  ', '   # '],
+  ')': [' #   ', '  #  ', '   # ', '   # ', '   # ', '  #  ', ' #   '],
+  '%': ['#   #', '#  # ', '   # ', '  #  ', ' #   ', '#  # ', '#   #'],
+  $: ['  #  ', ' ####', '# #  ', ' ### ', '  # #', '#### ', '  #  '],
+  '&': [' ### ', '#   #', '# #  ', ' #   ', '# # #', '#  # ', ' ## #'],
+  '+': ['     ', '  #  ', '  #  ', '#####', '  #  ', '  #  ', '     '],
+  '=': ['     ', '     ', '#####', '     ', '#####', '     ', '     '],
+  '"': [' # # ', ' # # ', '     ', '     ', '     ', '     ', '     '],
+  "'": ['  #  ', '  #  ', ' #   ', '     ', '     ', '     ', '     '],
+  '*': ['     ', '# # #', ' ### ', '#####', ' ### ', '# # #', '     '],
+  '#': [' # # ', ' # # ', '#####', ' # # ', '#####', ' # # ', ' # # '],
+  '•': ['     ', '     ', ' ### ', ' ### ', ' ### ', '     ', '     '],
 };
-function textW(s, sc) { return s.length * 6 * sc - sc; }
-function drawText(x, y, s, sc, c, bold) {
-  s = String(s).toUpperCase();
-  for (let k = 0; k < s.length; k++) {
-    const g = F[s[k]] || F['?'];
-    for (let r = 0; r < 7; r++) for (let b = 0; b < 5; b++) {
-      if (g[r] & (16 >> b)) {
-        for (let a = 0; a < sc; a++) for (let d = 0; d < sc; d++) setPx(x + k * 6 * sc + b * sc + a, y + r * sc + d, c);
-        if (bold) for (let a = 0; a < sc; a++) for (let d = 0; d < sc; d++) setPx(x + k * 6 * sc + b * sc + a + sc, y + r * sc + d, c);
+
+function glyphFor(ch) {
+  return GLYPHS[ch] || GLYPHS['?'];
+}
+
+function drawGlyph(ch, gx, gy, scale, rgb) {
+  const rows = glyphFor(ch);
+  for (let r = 0; r < 7; r++) {
+    for (let c = 0; c < 5; c++) {
+      if (rows[r][c] === '#') {
+        paintBox(gx + c * scale, gy + r * scale, scale, scale, rgb);
       }
     }
   }
 }
-function drawTextC(cx, y, s, sc, c, bold) { drawText(Math.round(cx - textW(s, sc) / 2), y, s, sc, c, bold); }
-function wrapText(x, y, s, maxChars, sc, c, lh, bold) {
-  const words = String(s).split(' '); let cur = '', n = 0;
-  for (const w of words) {
-    if ((cur + ' ' + w).trim().length > maxChars && cur) { drawText(x, y + n * lh, cur, sc, c, bold); n++; cur = w; }
-    else cur = (cur + ' ' + w).trim();
-  }
-  if (cur) { drawText(x, y + n * lh, cur, sc, c, bold); n++; }
-  return n;
+
+function measure(str, scale) {
+  return str.length * 6 * scale - scale;
 }
 
-// ---- PNG encoder ----
-function crc32(buf) {
-  let table = crc32.t;
-  if (!table) { table = crc32.t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; } }
-  let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = table[(c ^ buf[i]) & 255] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
+function drawText(raw, tx, ty, scale, rgb, align) {
+  const str = String(raw).toUpperCase();
+  let start = tx;
+  if (align === 'c') start = tx - Math.floor(measure(str, scale) / 2);
+  if (align === 'r') start = tx - measure(str, scale);
+  for (let i = 0; i < str.length; i++) {
+    drawGlyph(str[i], start + i * 6 * scale, ty, scale, rgb);
+  }
+  return start + measure(str, scale);
 }
-function chunk(type, data) {
-  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
-  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
-  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
-  return Buffer.concat([len, td, crc]);
+
+/* Greedy word wrap; returns at most maxLines lines, last one ellipsised. */
+function wrapWords(raw, scale, maxWidth, maxLines) {
+  const words = String(raw).toUpperCase().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const trial = cur ? cur + ' ' + w : w;
+    if (measure(trial, scale) <= maxWidth || !cur) {
+      cur = trial;
+    } else {
+      lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur) lines.push(cur);
+  if (lines.length > maxLines) {
+    const cut = lines.slice(0, maxLines);
+    let last = cut[cut.length - 1];
+    while (measure(last + '...', scale) > maxWidth && last.length > 1) {
+      last = last.slice(0, -1);
+    }
+    cut[cut.length - 1] = last + '...';
+    return cut;
+  }
+  return lines;
 }
-function encodePNG() {
-  const raw = Buffer.alloc((W * 3 + 1) * H);
-  for (let y = 0; y < H; y++) {
-    raw[y * (W * 3 + 1)] = 0;
-    Buffer.from(px.buffer, y * W * 3, W * 3).copy(raw, y * (W * 3 + 1) + 1);
+
+function clipChars(raw, scale, maxWidth) {
+  let str = String(raw).toUpperCase();
+  while (measure(str, scale) > maxWidth && str.length > 1) str = str.slice(0, -1);
+  return str;
+}
+
+/* ------------------------------------------------------------------ */
+/* Scenes. One generic painter: a spec is a sky colour plus a list of  */
+/* shapes in 0..100 relative coordinates, so every picture is data.    */
+/* Shape kinds: box, disc, tri, stroke, sun, bars, check, wave.       */
+/* ------------------------------------------------------------------ */
+function paintScene(sx, sy, sw, sh, spec) {
+  paintBox(sx, sy, sw, sh, spec.sky);
+  const X = (v) => sx + Math.round((v * sw) / 100);
+  const Y = (v) => sy + Math.round((v * sh) / 100);
+  const Wd = (v) => Math.round((v * sw) / 100);
+  const Ht = (v) => Math.round((v * sh) / 100);
+  for (const it of spec.items) {
+    if (it.k === 'box') paintBox(X(it.x), Y(it.y), Wd(it.w), Ht(it.h), it.c);
+    else if (it.k === 'disc') paintDisc(X(it.cx), Y(it.cy), Math.round((it.r * sw) / 100), it.c);
+    else if (it.k === 'tri') paintTri(X(it.cx), Y(it.y), Wd(it.w), Ht(it.h), it.c);
+    else if (it.k === 'stroke') paintStroke(X(it.x0), Y(it.y0), X(it.x1), Y(it.y1), it.c);
+    else if (it.k === 'sun') {
+      paintDisc(X(it.cx), Y(it.cy), Math.round((it.r * sw) / 100), it.c);
+      for (let a = 0; a < 8; a++) {
+        const ang = (a * Math.PI) / 4;
+        paintStroke(
+          X(it.cx) + Math.round(Math.cos(ang) * it.r * sw / 100 * 1.4),
+          Y(it.cy) + Math.round(Math.sin(ang) * it.r * sw / 100 * 1.4),
+          X(it.cx) + Math.round(Math.cos(ang) * it.r * sw / 100 * 2.1),
+          Y(it.cy) + Math.round(Math.sin(ang) * it.r * sw / 100 * 2.1),
+          it.c
+        );
+      }
+    } else if (it.k === 'bars') {
+      const step = it.w / it.n;
+      for (let i = 0; i < it.n; i++) {
+        paintBox(X(it.x + i * step), Y(it.y), Math.max(1, Wd(step) - 2), Ht(it.h), it.c);
+      }
+    } else if (it.k === 'check') {
+      const cw = it.w / it.n, ch = it.h / it.n;
+      for (let r = 0; r < it.n; r++) {
+        for (let c = 0; c < it.n; c++) {
+          if ((r + c) % 2 === 0) paintBox(X(it.x + c * cw), Y(it.y + r * ch), Wd(cw) + 1, Ht(ch) + 1, it.c);
+        }
+      }
+    } else if (it.k === 'wave') {
+      for (let px = 0; px <= it.w; px += 2) {
+        const yy = it.y + Math.round(Math.sin((px / it.w) * Math.PI * 2) * it.amp);
+        paintBox(X(it.x + px), Y(yy), 2, 3, it.c);
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The day's stories, straight from the research notes.                */
+/* ------------------------------------------------------------------ */
+const HEROES = [
+  {
+    place: 'MADRID - EUROPE',
+    head: 'SPAIN VOTES TODAY',
+    sub: '38.7M ELIGIBLE - 350 SEATS - 176 FOR A MAJORITY',
+    scene: {
+      sky: [216, 232, 244],
+      items: [
+        { k: 'sun', cx: 78, cy: 20, r: 9, c: GOLD },
+        { k: 'box', x: 4, y: 62, w: 92, h: 38, c: [122, 96, 66] },
+        { k: 'box', x: 4, y: 62, w: 92, h: 6, c: [90, 70, 46] },
+        { k: 'box', x: 30, y: 34, w: 40, h: 30, c: [178, 34, 34] },
+        { k: 'box', x: 30, y: 44, w: 40, h: 10, c: [240, 196, 60] },
+        { k: 'box', x: 30, y: 54, w: 40, h: 10, c: [178, 34, 34] },
+        { k: 'box', x: 46, y: 26, w: 8, h: 10, c: INK },
+        { k: 'box', x: 38, y: 66, w: 24, h: 8, c: PAPER },
+        { k: 'stroke', x0: 8, y0: 88, x1: 22, y1: 70, c: LEAF },
+        { k: 'stroke', x0: 22, y0: 70, x1: 36, y1: 86, c: LEAF },
+      ],
+    },
+  },
+  {
+    place: 'ANCHORAGE - AMERICAS',
+    head: 'TRUMP MEETS PUTIN TODAY',
+    sub: 'SUMMIT 11:30 LOCAL - UKRAINE CEASEFIRE ON THE TABLE',
+    scene: {
+      sky: [188, 216, 228],
+      items: [
+        { k: 'sun', cx: 84, cy: 18, r: 8, c: GOLD },
+        { k: 'tri', cx: 18, y: 30, w: 44, h: 62, c: [96, 116, 140] },
+        { k: 'tri', cx: 48, y: 18, w: 52, h: 74, c: [70, 90, 116] },
+        { k: 'tri', cx: 80, y: 38, w: 40, h: 54, c: [110, 128, 150] },
+        { k: 'box', x: 44, y: 12, w: 10, h: 8, c: PAPER },
+        { k: 'box', x: 0, y: 92, w: 100, h: 8, c: [214, 226, 232] },
+        { k: 'box', x: 30, y: 74, w: 40, h: 18, c: [120, 84, 52] },
+        { k: 'box', x: 34, y: 60, w: 6, h: 14, c: INK },
+        { k: 'box', x: 60, y: 60, w: 6, h: 14, c: INK },
+        { k: 'box', x: 34, y: 46, w: 14, h: 14, c: [178, 34, 34] },
+        { k: 'box', x: 52, y: 46, w: 14, h: 14, c: [31, 68, 120] },
+      ],
+    },
+  },
+  {
+    place: 'VIENNA - WORLD',
+    head: 'OPEC+ MEETS ON 2027 QUOTAS',
+    sub: 'BRENT $96.57 - ROLLOVER EXPECTED THROUGH Q1 2027',
+    scene: {
+      sky: [226, 214, 178],
+      items: [
+        { k: 'sun', cx: 16, cy: 18, r: 8, c: GOLD },
+        { k: 'box', x: 6, y: 58, w: 88, h: 42, c: [140, 118, 84] },
+        { k: 'box', x: 10, y: 44, w: 12, h: 16, c: [96, 80, 56] },
+        { k: 'box', x: 26, y: 36, w: 12, h: 24, c: [96, 80, 56] },
+        { k: 'box', x: 42, y: 48, w: 12, h: 12, c: [96, 80, 56] },
+        { k: 'stroke', x0: 66, y0: 92, x1: 78, y1: 30, c: INK },
+        { k: 'stroke', x0: 90, y0: 92, x1: 78, y1: 30, c: INK },
+        { k: 'stroke', x0: 70, y0: 66, x1: 86, y1: 66, c: INK },
+        { k: 'stroke', x0: 72, y0: 52, x1: 84, y1: 52, c: INK },
+        { k: 'disc', cx: 62, cy: 86, r: 5, c: [40, 40, 44] },
+        { k: 'disc', cx: 80, cy: 89, r: 4, c: [40, 40, 44] },
+        { k: 'wave', x: 0, y: 78, w: 60, amp: 3, c: [31, 68, 120] },
+      ],
+    },
+  },
+];
+
+const GRID = [
+  { city: 'JERUSALEM', head: 'UNITY TALKS DUE TODAY', sub: 'NETANYAHU OFFERS EISENKOT PM-FIRST ROTATION', scene: { sky: [232, 220, 190], items: [{ k: 'box', x: 10, y: 55, w: 80, h: 45, c: [190, 168, 128] }, { k: 'box', x: 38, y: 30, w: 24, h: 28, c: [150, 128, 92] }, { k: 'disc', cx: 50, cy: 30, r: 12, c: [150, 128, 92] }, { k: 'bars', x: 14, y: 62, w: 72, h: 30, n: 6, c: [120, 100, 70] }] } },
+  { city: 'NEW DELHI', head: 'DELIMITATION SPLIT', sub: 'DMK BACKS BILL; TAMIL NADU 39 TO 59 SEATS', scene: { sky: [240, 214, 170], items: [{ k: 'box', x: 8, y: 60, w: 84, h: 40, c: [178, 120, 70] }, { k: 'disc', cx: 50, cy: 52, r: 18, c: [200, 150, 90] }, { k: 'box', x: 46, y: 22, w: 8, h: 16, c: [178, 120, 70] }, { k: 'bars', x: 14, y: 68, w: 72, h: 24, n: 5, c: [140, 92, 52] }] } },
+  { city: 'GENEVA', head: 'CHESS STAYS LEVEL AT 2-2', sub: 'GAME 4 DRAWN IN 34 MOVES; GAME 5 TODAY', scene: { sky: [214, 226, 232], items: [{ k: 'check', x: 12, y: 14, w: 76, h: 72, n: 8, c1: INK, c: PAPER }, { k: 'disc', cx: 32, cy: 34, r: 8, c: RED }, { k: 'disc', cx: 66, cy: 66, r: 8, c: BLUE }] } },
+  { city: 'BOLOGNA', head: 'DAVIS CUP FINAL TODAY', sub: 'ITALY V SPAIN 15:00 CET; SPAIN BEAT BRITAIN 2-0', scene: { sky: [196, 226, 190], items: [{ k: 'box', x: 6, y: 70, w: 88, h: 8, c: [120, 140, 110] }, { k: 'stroke', x0: 6, y0: 78, x1: 94, y1: 78, c: PAPER }, { k: 'disc', cx: 30, cy: 40, r: 12, c: [220, 200, 60] }, { k: 'disc', cx: 70, cy: 30, r: 9, c: [220, 200, 60] }, { k: 'stroke', x0: 50, y0: 20, x1: 50, y1: 80, c: INK }] } },
+  { city: 'LUSAIL', head: 'RUSSELL ON POLE IN QATAR', sub: '1:21.695 BEATS ANTONELLI BY 0.128S; RACE TODAY', scene: { sky: [40, 44, 60], items: [{ k: 'box', x: 0, y: 72, w: 100, h: 10, c: [90, 90, 100] }, { k: 'box', x: 14, y: 52, w: 56, h: 16, c: [210, 210, 220] }, { k: 'box', x: 30, y: 40, w: 28, h: 14, c: [180, 40, 40] }, { k: 'disc', cx: 26, cy: 70, r: 8, c: INK }, { k: 'disc', cx: 66, cy: 70, r: 8, c: INK }, { k: 'sun', cx: 84, cy: 20, r: 7, c: GOLD }] } },
+  { city: 'WASHINGTON', head: 'USAF CLOUD BREACHED', sub: 'HACKERS HIT CLOUD ONE; MISSION SYSTEMS NOT HIT', scene: { sky: [200, 214, 228], items: [{ k: 'disc', cx: 34, cy: 40, r: 14, c: PAPER }, { k: 'disc', cx: 54, cy: 34, r: 16, c: PAPER }, { k: 'disc', cx: 66, cy: 44, r: 12, c: PAPER }, { k: 'box', x: 20, y: 48, w: 60, h: 10, c: PAPER }, { k: 'box', x: 24, y: 66, w: 52, h: 26, c: [70, 90, 116] }, { k: 'bars', x: 28, y: 70, w: 44, h: 18, n: 4, c: [140, 200, 140] }] } },
+  { city: 'ANKARA', head: 'TURKEY FLAGS BRAHMOS SALE', sub: 'RAISES CONCERNS AT UNSC OVER CYPRUS DEAL', scene: { sky: [188, 206, 226], items: [{ k: 'tri', cx: 50, y: 12, w: 22, h: 56, c: [200, 60, 50] }, { k: 'box', x: 42, y: 66, w: 16, h: 10, c: [120, 120, 130] }, { k: 'stroke', x0: 20, y0: 84, x1: 38, y1: 74, c: GOLD }, { k: 'stroke', x0: 80, y0: 84, x1: 62, y1: 74, c: GOLD }, { k: 'disc', cx: 82, cy: 22, r: 8, c: RED }, { k: 'box', x: 74, y: 30, w: 16, h: 4, c: RED }] } },
+  { city: 'BRASILIA', head: 'BRAZILIANS DUPED TO FIGHT', sub: 'LURED BY PAY, SOME NOW FIGHT FOR RUSSIA', scene: { sky: [206, 228, 214], items: [{ k: 'box', x: 8, y: 56, w: 84, h: 10, c: [120, 120, 130] }, { k: 'box', x: 20, y: 38, w: 44, h: 20, c: PAPER }, { k: 'tri', cx: 66, y: 40, w: 20, h: 18, c: PAPER }, { k: 'box', x: 66, y: 30, w: 4, h: 28, c: RED }, { k: 'disc', cx: 84, cy: 24, r: 7, c: GOLD }, { k: 'wave', x: 0, y: 84, w: 100, amp: 3, c: TEAL }] } },
+  { city: 'PARIS', head: 'VIGILANTES INFLAME UNREST', sub: 'FAR-RIGHT GROUPS FUEL FRANCE UNREST, OFFICIALS SAY', scene: { sky: [232, 200, 170], items: [{ k: 'box', x: 10, y: 66, w: 80, h: 34, c: [150, 130, 110] }, { k: 'tri', cx: 30, cy: 26, w: 16, h: 42, c: [210, 90, 40] }, { k: 'tri', cx: 52, cy: 18, w: 18, h: 50, c: [230, 130, 50] }, { k: 'tri', cx: 74, cy: 30, w: 14, h: 38, c: [210, 90, 40] }, { k: 'box', x: 40, y: 78, w: 20, h: 8, c: GOLD }] } },
+  { city: 'CARACAS', head: "VENEZUELA'S CAPITULATION", sub: 'RODRIGUEZ SIBLINGS AND CABELLO YIELD TO US', scene: { sky: [220, 210, 190], items: [{ k: 'box', x: 12, y: 34, w: 30, h: 66, c: [150, 140, 120] }, { k: 'box', x: 48, y: 22, w: 34, h: 78, c: [120, 110, 96] }, { k: 'bars', x: 16, y: 40, w: 22, h: 54, n: 3, c: GOLD }, { k: 'box', x: 52, y: 28, w: 26, h: 6, c: RED }, { k: 'box', x: 52, y: 36, w: 26, h: 6, c: BLUE }, { k: 'box', x: 52, y: 44, w: 26, h: 6, c: RED }] } },
+  { city: 'DAMASCUS', head: 'FREED, STILL TRAPPED', sub: 'OUT OF A NOTORIOUS PRISON, STILL IN ITS TERROR', scene: { sky: [120, 120, 128], items: [{ k: 'box', x: 8, y: 20, w: 84, h: 70, c: [70, 70, 78] }, { k: 'bars', x: 12, y: 24, w: 76, h: 62, n: 7, c: [40, 40, 46] }, { k: 'disc', cx: 50, cy: 52, r: 10, c: GOLD }, { k: 'box', x: 0, y: 90, w: 100, h: 10, c: [60, 60, 66] }] } },
+  { city: 'MANILA', head: 'DUTERTE HEARING, DAY 46', sub: "VP SARA'S IMPEACHMENT TRIAL CONTINUES TODAY", scene: { sky: [214, 200, 170], items: [{ k: 'box', x: 10, y: 58, w: 80, h: 8, c: [120, 96, 66] }, { k: 'box', x: 44, y: 30, w: 12, h: 28, c: [96, 76, 52] }, { k: 'stroke', x0: 50, y0: 30, x1: 50, y1: 14, c: INK }, { k: 'box', x: 30, y: 12, w: 40, h: 6, c: INK }, { k: 'disc', cx: 32, cy: 22, r: 6, c: GOLD }, { k: 'disc', cx: 68, cy: 22, r: 6, c: GOLD }, { k: 'stroke', x0: 32, y0: 28, x1: 46, y1: 34, c: INK }, { k: 'stroke', x0: 68, y0: 28, x1: 54, y1: 34, c: INK }] } },
+];
+
+const ALSO = [
+  ['MOGADISHU', 'SOMALIA LAUNCHES DROUGHT PLATFORM'],
+  ['WELLINGTON', "NZ NAME TEST SQUAD; O'ROURKE RETURNS"],
+  ['CANBERRA', 'LYON AXED FROM AUSSIE SQUAD AFTER 13 YEARS'],
+  ['LONDON', 'ARSENAL V MAN CITY TODAY, 16:30 UTC'],
+  ['TURIN', 'COMO V JUVENTUS TONIGHT, 20:45 CET'],
+  ['LA CORUNA', 'DEPOR V BARCA TODAY, 16:15 CET'],
+  ['MADRID', 'REAL MADRID LOSE 1-2 TO ALAVES'],
+  ['PARIS', 'PSG WIN 9 IN A ROW; 6 POINTS CLEAR'],
+  ['MONTEVIDEO', 'PALMEIRAS WIN LIBERTADORES, 4TH TITLE'],
+  ['NEW DELHI', 'PANT TOPS WTC SIXES, PASSES STOKES'],
+  ['NEW DELHI', 'KAPIL DEV ON SIRAJ SNUB'],
+  ['NEW DELHI', 'AAP: BILL KEEPS BJP 25 YEARS'],
+  ['NEW DELHI', 'HARYANA HONEYTRAP PROBE; THAI POLICE'],
+  ['NEW DELHI', 'J&K LAW UNIVERSITY NOTIFIED'],
+  ['NEW DELHI', 'DENMARK EYES INDIA DEFENCE TIES'],
+  ['NEW DELHI', 'INDIA SHIP RECYCLING SURGE'],
+  ['NEW DELHI', 'PENSION FUNDS URGED INTO VC'],
+  ['QUITO', 'ECUADOR VOTES TODAY AFTER EL NINO FLOODS'],
+  ['LONDON', 'CATHERINE FILM AIRS TONIGHT, 18:40 BBC ONE'],
+  ['THE HAGUE', 'DUTERTE TRIAL OPENS MONDAY'],
+  ['GENEVA', "GUKESH 'ALMOST RECOVERED' AFTER GAME 4"],
+  ['WORLD', 'NVIDIA PAUSES SE ASIA SHIPMENTS'],
+  ['WORLD', 'DINOSAURS ATE DIFFERENTLY, STUDY SAYS'],
+  ['WORLD', 'GTA 6 PC PORT PROGRESSES'],
+  ['WORLD', 'HOMEPOD MINI 2 LEAKED BY RETAIL STORE'],
+  ['WORLD', 'WORDLE #1989 OUT FOR SUNDAY'],
+  ['LUSAIL', 'F1 STANDS BY QATAR FINALE'],
+  ['NEW DELHI', 'UP BJP CHIEF ON SECURITY'],
+];
+
+const NUMBERS = [
+  ['38.7M', 'SPANIARDS VOTE'],
+  ['176', 'SEATS FOR MAJORITY'],
+  ['2-2', 'CHESS AFTER 4 DRAWS'],
+  ['13TH', 'CAREER POLE, RUSSELL'],
+  ['$96.57', 'BRENT BEFORE OPEC+'],
+  ['850', 'MAX LOK SABHA SEATS'],
+];
+
+const REGIONS = [
+  ['EUROPE', 13, [31, 68, 120]],
+  ['MIDDLE EAST', 4, [178, 120, 40]],
+  ['ASIA', 11, [178, 34, 34]],
+  ['AFRICA', 1, [74, 128, 66]],
+  ['AMERICAS', 6, [18, 110, 105]],
+  ['OCEANIA', 2, [120, 90, 160]],
+  ['WORLD', 6, [90, 90, 96]],
+];
+
+const CLOCK = [
+  ['08:00', 'SPAIN POLLS OPEN'],
+  ['13:00', 'OPEC+ MEETS IN VIENNA'],
+  ['14:00', 'CHESS GAME 5, GENEVA'],
+  ['14:00', 'DAVIS CUP FINAL, BOLOGNA'],
+  ['16:30', 'ARSENAL V MAN CITY'],
+  ['18:40', 'CATHERINE FILM, BBC ONE'],
+  ['19:00', 'SPAIN POLLS CLOSE'],
+  ['20:30', 'TRUMP MEETS PUTIN'],
+  ['21:30', 'SPAIN RESULTS BRIEFING'],
+];
+
+/* Map pins: [label, lon, lat, dx, dy] — dx/dy nudge the number tag. */
+const PINS = [
+  ['1 JERUSALEM', 35.2, 31.8, 10, 10],
+  ['2 NEW DELHI', 77.2, 28.6, 8, -14],
+  ['3 GENEVA', 6.1, 46.2, -48, -14],
+  ['4 BOLOGNA', 11.3, 44.5, 12, -14],
+  ['5 LUSAIL', 51.5, 25.5, 10, 10],
+  ['6 WASHINGTON', -77.0, 38.9, -72, -12],
+  ['7 ANKARA', 32.9, 39.9, 12, 10],
+  ['8 BRASILIA', -47.9, -15.8, -72, 6],
+  ['9 PARIS', 2.35, 48.9, -42, 12],
+  ['10 CARACAS', -66.9, 10.5, 10, -14],
+  ['11 DAMASCUS', 36.3, 33.5, -62, 8],
+  ['12 MANILA', 121.0, 14.6, -64, -14],
+];
+
+/* ------------------------------------------------------------------ */
+/* Layout.                                                             */
+/* ------------------------------------------------------------------ */
+const MARGIN = 8;
+const CONTENT_W = SHEET_W - MARGIN * 2;
+
+function sectionLabel(text, y) {
+  drawText(text, MARGIN, y, 1, RED);
+  paintBox(MARGIN + measure(text, 1) + 8, y + 3, SHEET_W - MARGIN - (MARGIN + measure(text, 1) + 8), 1, [190, 180, 160]);
+}
+
+function drawMasthead() {
+  paintBox(0, 0, SHEET_W, 4, RED);
+  drawText('THE SUNDAY MERIDIAN', SHEET_W / 2, 10, 4, INK, 'c');
+  drawText('SUNDAY, 29 NOVEMBER 2026', SHEET_W / 2, 44, 2, RED, 'c');
+  drawText('43 STORIES • 6 CONTINENTS • ONE DAY', SHEET_W / 2, 62, 2, INK, 'c');
+  paintBox(MARGIN, 80, CONTENT_W, 1, INK);
+}
+
+function drawRegionBar(y) {
+  const cellW = Math.floor(CONTENT_W / REGIONS.length);
+  REGIONS.forEach(([name, count, col], i) => {
+    const x = MARGIN + i * cellW;
+    const w = i === REGIONS.length - 1 ? SHEET_W - MARGIN - x : cellW;
+    paintBox(x, y, w, 20, col);
+    drawText(name + ' ' + count, x + w / 2, y + 7, 1, [255, 255, 255], 'c');
+  });
+}
+
+function drawNumbers(y) {
+  const cellW = Math.floor(CONTENT_W / NUMBERS.length);
+  NUMBERS.forEach(([big, small], i) => {
+    const x = MARGIN + i * cellW;
+    const w = i === NUMBERS.length - 1 ? SHEET_W - MARGIN - x : cellW;
+    paintBox(x, y, w, 36, [255, 255, 255]);
+    paintFrame(x, y, w, 36, [200, 190, 170], 1);
+    drawText(big, x + w / 2, y + 5, 2, RED, 'c');
+    drawText(small, x + w / 2, y + 24, 1, INK, 'c');
+  });
+}
+
+function drawHeroes(y) {
+  const pw = 330, ph = 182, gap = 9;
+  HEROES.forEach((hero, i) => {
+    const x = MARGIN + i * (pw + gap);
+    paintBox(x, y, pw, ph, [255, 255, 255]);
+    paintFrame(x, y, pw, ph, INK, 2);
+    paintScene(x + 2, y + 2, pw - 4, 100, hero.scene);
+    drawText(hero.place, x + 8, y + 108, 1, RED);
+    const lines = wrapWords(hero.head, 2, pw - 16, 2);
+    lines.forEach((ln, li) => drawText(ln, x + 8, y + 122 + li * 15, 2, INK));
+    drawText(clipChars(hero.sub, 1, pw - 16), x + 8, y + 122 + lines.length * 15 + 2, 1, [90, 90, 96]);
+  });
+}
+
+function drawGrid(y) {
+  const cw = 249, ch = 76, gapX = 4;
+  GRID.forEach((g, i) => {
+    const col = i % 4, row = Math.floor(i / 4);
+    const x = MARGIN + col * (cw + gapX);
+    const yy = y + row * ch;
+    paintBox(x, yy, cw, ch, [255, 255, 255]);
+    paintFrame(x, yy, cw, ch, [200, 190, 170], 1);
+    paintScene(x + 5, yy + 6, 62, 64, g.scene);
+    const tx = x + 73;
+    drawText(g.city + ' - ' + (i + 1), tx, yy + 7, 1, RED);
+    const headLines = wrapWords(g.head, 1, cw - 78, 2);
+    headLines.forEach((ln, li) => drawText(ln, tx, yy + 18 + li * 9, 1, INK));
+    const subLines = wrapWords(g.sub, 1, cw - 78, 2);
+    subLines.forEach((ln, li) => drawText(ln, tx, yy + 18 + headLines.length * 9 + li * 9, 1, [90, 90, 96]));
+  });
+}
+
+function drawMap(y) {
+  const mx = MARGIN, my = y, mw = 620, mh = 112;
+  paintBox(mx, my, mw, mh, SEA);
+  paintFrame(mx, my, mw, mh, INK, 1);
+  const land = [
+    [2, 8, 26, 40], [22, 52, 12, 40], [47, 8, 10, 22], [47, 34, 11, 34],
+    [57, 8, 35, 40], [80, 62, 10, 16], [30, 6, 8, 10], [92, 30, 6, 14],
+  ];
+  for (const [lx, ly, lw, lh] of land) {
+    paintBox(mx + Math.round((lx * mw) / 100), my + Math.round((ly * mh) / 100),
+      Math.round((lw * mw) / 100), Math.round((lh * mh) / 100), LAND);
+  }
+  drawText('PACIFIC', mx + 60, my + 52, 1, [110, 140, 160]);
+  drawText('ATLANTIC', mx + 210, my + 52, 1, [110, 140, 160]);
+  drawText('INDIAN', mx + 430, my + 78, 1, [110, 140, 160]);
+  const projX = (lon) => mx + Math.round(((lon + 180) / 360) * mw);
+  const projY = (lat) => my + Math.round(((75 - lat) / 125) * mh);
+  for (const [label, lon, lat, dx, dy] of PINS) {
+    const px = projX(lon), py = projY(lat);
+    paintDisc(px, py, 4, RED);
+    paintRing(px, py, 6, [255, 255, 255]);
+    const num = label.split(' ')[0];
+    const tagW = measure(num, 1) + 4;
+    paintBox(px + dx, py + dy, tagW, 9, [255, 255, 255]);
+    paintFrame(px + dx, py + dy, tagW, 9, RED, 1);
+    drawText(num, px + dx + 2, py + dy + 1, 1, RED);
+  }
+  /* Key on the right. */
+  const kx = mx + mw + 12, kw = SHEET_W - MARGIN - kx;
+  paintBox(kx, my, kw, mh, [255, 255, 255]);
+  paintFrame(kx, my, kw, mh, [200, 190, 170], 1);
+  PINS.forEach(([label], i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    drawText(label, kx + 8 + col * Math.floor(kw / 2), my + 8 + row * 17, 1, INK);
+  });
+}
+
+function drawClock(y) {
+  const cw = Math.floor(CONTENT_W / 3);
+  CLOCK.forEach(([time, what], i) => {
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = MARGIN + col * cw;
+    const yy = y + row * 18;
+    drawText(time, x, yy, 1, RED);
+    drawText(what, x + 42, yy, 1, INK);
+    paintDisc(x + 34, yy + 3, 2, RED);
+  });
+}
+
+function drawAlso(y) {
+  const colW = 500;
+  ALSO.forEach(([city, head], i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = MARGIN + col * (colW + 8);
+    const yy = y + row * 10;
+    const line = (i + 1) + '. ' + city + ' - ' + head;
+    drawText(clipChars(line, 1, colW), x, yy, 1, i % 2 === 0 ? INK : [60, 60, 66]);
+  });
+}
+
+function drawFooter(y) {
+  paintBox(MARGIN, y, CONTENT_W, 1, INK);
+  drawText('SOURCES: REUTERS, AP, AFP, BBC, AL JAZEERA, BLOOMBERG, NYT, CHESS.COM, ATP, PREMIER LEAGUE, BBC ONE', SHEET_W / 2, y + 6, 1, [90, 90, 96], 'c');
+  drawText('DATE CHECK: EVERY STORY HAPPENED OR WAS FIRST REPORTED ON SUNDAY 29 NOVEMBER 2026. ITEMS DATED 28 NOV UTC CARRY A 29 NOV IST FIRST-REPORT TIME.', SHEET_W / 2, y + 16, 1, [90, 90, 96], 'c');
+  drawText("LEFT OUT ON PURPOSE: THE LA 5.0 QUAKE, THE KUNAR BLAST, TAIWAN'S VOTE AND THE EL NINO FLOODS ALL BELONG TO 28 NOV.", SHEET_W / 2, y + 26, 1, [90, 90, 96], 'c');
+  paintBox(0, SHEET_H - 4, SHEET_W, 4, RED);
+}
+
+/* ------------------------------------------------------------------ */
+/* PNG writer: filter-0 scanlines, zlib via stdlib, CRC32 by table.    */
+/* ------------------------------------------------------------------ */
+function buildCrcTable() {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+}
+const CRC_TABLE = buildCrcTable();
+
+function crc32Of(data) {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(kind, payload) {
+  const out = Buffer.alloc(12 + payload.length);
+  out.writeUInt32BE(payload.length, 0);
+  out.write(kind, 4, 'ascii');
+  payload.copy(out, 8);
+  const crcIn = Buffer.concat([Buffer.from(kind, 'ascii'), payload]);
+  out.writeUInt32BE(crc32Of(crcIn), 8 + payload.length);
+  return out;
+}
+
+function encodePng() {
+  const stride = SHEET_W * 3;
+  const raw = Buffer.alloc(SHEET_H * (stride + 1));
+  for (let row = 0; row < SHEET_H; row++) {
+    raw[row * (stride + 1)] = 0;
+    canvas.copy(raw, row * (stride + 1) + 1, row * stride, (row + 1) * stride);
   }
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
-  ihdr[8] = 8; ihdr[9] = 2;
+  ihdr.writeUInt32BE(SHEET_W, 0);
+  ihdr.writeUInt32BE(SHEET_H, 4);
+  ihdr[8] = 8;   /* bit depth */
+  ihdr[9] = 2;   /* colour type: truecolour */
+  ihdr[10] = 0;  /* compression */
+  ihdr[11] = 0;  /* filter */
+  ihdr[12] = 0;  /* interlace */
+  const compressed = zlib.deflateSync(raw, { level: 9 });
   return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
-    chunk('IEND', Buffer.alloc(0))
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
   ]);
 }
 
-// ---- palette ----
-const PAPER = [247, 242, 231], INK = [26, 26, 40], RED = [178, 34, 34], BLUE = [36, 74, 140],
-  SKY = [174, 205, 232], SEA = [90, 140, 190], LAND = [203, 186, 145], GREY = [110, 110, 118],
-  DARK = [52, 56, 68], GOLD = [196, 150, 40], GREEN = [70, 130, 80], WHITE = [252, 250, 244],
-  ORANGE = [220, 120, 40], TEAL = [40, 130, 140], BROWN = [130, 92, 60], SAND = [232, 214, 175];
+/* ------------------------------------------------------------------ */
+/* Compose the sheet, top to bottom.                                   */
+/* ------------------------------------------------------------------ */
+function render() {
+  paintBox(0, 0, SHEET_W, SHEET_H, PAPER);
+  drawMasthead();
+  drawRegionBar(84);
+  drawText('THE DAY IN NUMBERS', MARGIN, 110, 1, RED);
+  drawNumbers(122);
+  drawHeroes(164);
+  sectionLabel('THE WORLD IN TWELVE FRAMES', 356);
+  drawGrid(370);
+  sectionLabel('WHERE IT HAPPENED', 606);
+  drawMap(620);
+  sectionLabel('BY THE CLOCK - UTC', 744);
+  drawClock(758);
+  sectionLabel('ALSO ON SUNDAY', 818);
+  drawAlso(830);
+  drawFooter(976);
+}
 
-// ---- scene painters: a recognisable drawn scene inside (x,y,w,h) ----
-function scVote(x, y, w, h) { // ballot box under Spanish red-yellow-red stripes
-  rect(x, y, w, h, SKY);
-  rect(x, y + 4, w, 7, RED); rect(x, y + 11, w, 7, GOLD); rect(x, y + 18, w, 7, RED);
-  rect(x + Math.floor(w / 2) - 22, y + h - 32, 44, 24, BLUE); rect(x + Math.floor(w / 2) - 12, y + h - 38, 24, 4, INK);
-  tri(x + Math.floor(w / 2) - 5, y + 30, x + Math.floor(w / 2) + 9, y + 30, x + Math.floor(w / 2) + 2, y + h - 38, WHITE);
-  disc(x + 14, y + 34, 4, RED); disc(x + w - 14, y + 38, 4, GOLD);
-}
-function scSummit(x, y, w, h) { // two flags on snowy Alaskan peaks
-  rect(x, y, w, h, [196, 210, 232]);
-  tri(x, y + h, x + Math.floor(w / 3), y + 10, x + Math.floor(2 * w / 3), y + h, [120, 130, 150]);
-  tri(x + Math.floor(w / 3), y + h, x + Math.floor(2 * w / 3), y + 16, x + w, y + h, WHITE);
-  rect(x + 10, y + 8, 22, 13, RED); rect(x + 10, y + 14, 22, 3, WHITE); rect(x + 10, y + 17, 22, 4, BLUE);
-  rect(x + w - 32, y + 8, 22, 13, WHITE); rect(x + w - 32, y + 8, 22, 4, BLUE); rect(x + w - 32, y + 17, 22, 4, RED);
-  line(x + 32, y + 8, x + 32, y + 34, INK, 2); line(x + w - 32, y + 8, x + w - 32, y + 34, INK, 2);
-  rect(x + Math.floor(w / 2) - 16, y + h - 16, 32, 8, BROWN);
-}
-function scOil(x, y, w, h) { // oil derrick, barrels and a rising price line
-  rect(x, y, w, h, [226, 214, 170]);
-  line(x + 18, y + h - 8, x + 34, y + 8, INK, 3); line(x + 46, y + h - 8, x + 34, y + 8, INK, 3);
-  line(x + 24, y + h - 20, x + 40, y + h - 20, INK, 2); line(x + 28, y + h - 32, x + 36, y + h - 32, INK, 2);
-  rect(x + w - 30, y + h - 22, 10, 14, RED); rect(x + w - 42, y + h - 22, 10, 14, BLUE);
-  line(x + w - 62, y + 26, x + w - 46, y + 18, GREEN, 3); line(x + w - 46, y + 18, x + w - 28, y + 10, GREEN, 3);
-  disc(x + w - 28, y + 10, 3, GREEN);
-}
-function scPodium(x, y, w, h) { // two podiums, a rotating premiership
-  rect(x, y, w, h, [210, 220, 235]);
-  rect(x + 10, y + h - 28, 24, 20, BLUE); rect(x + w - 34, y + h - 28, 24, 20, TEAL);
-  disc(x + 22, y + h - 38, 6, BROWN); disc(x + w - 22, y + h - 38, 6, BROWN);
-  line(x + 32, y + 12, x + w - 32, y + 12, GOLD, 3); tri(x + w - 32, y + 12, x + w - 40, y + 8, x + w - 40, y + 16, GOLD);
-  drawText(x + 16, y + h - 24, '1', 1, WHITE, true); drawText(x + w - 28, y + h - 24, '2', 1, WHITE, true);
-}
-function scParliament(x, y, w, h) { // parliament dome and columns
-  rect(x, y, w, h, SKY);
-  rect(x + 8, y + h - 12, w - 16, 5, WHITE);
-  for (let i = 0; i < 4; i++) rect(x + 10 + i * Math.floor((w - 16) / 4), y + h - 34, 6, 22, WHITE);
-  tri(x + 6, y + h - 34, x + w - 6, y + h - 34, x + Math.floor(w / 2), y + 6, GOLD);
-  disc(x + Math.floor(w / 2), y + 8, 3, RED);
-}
-function scChess(x, y, w, h) { // chessboard with king and queen
-  rect(x, y, w, h, BROWN);
-  const s = Math.floor(Math.min(w, h) / 8);
-  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) if ((r + c) % 2 === 0) rect(x + c * s, y + r * s, s, s, WHITE);
-  disc(x + 2 * s + Math.floor(s / 2), y + 2 * s + Math.floor(s / 2), Math.floor(s / 2), GOLD);
-  disc(x + 5 * s + Math.floor(s / 2), y + 5 * s + Math.floor(s / 2), Math.floor(s / 2), INK);
-}
-function scTennis(x, y, w, h) { // tennis court, net and ball
-  rect(x, y, w, h, GREEN);
-  rect(x + 4, y + 4, w - 8, h - 8, [90, 160, 100]); frame(x + 4, y + 4, w - 8, h - 8, WHITE, 1);
-  line(x, y + Math.floor(h / 2), x + w, y + Math.floor(h / 2), WHITE, 2);
-  disc(x + Math.floor(w / 3), y + Math.floor(h / 3), 6, GOLD); disc(x + Math.floor(2 * w / 3), y + Math.floor(2 * h / 3), 5, WHITE);
-}
-function scRace(x, y, w, h) { // formula car under a chequered flag
-  rect(x, y, w, h, SKY); rect(x, y + h - 10, w, 10, DARK);
-  for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) if ((r + c) % 2 === 0) rect(x + w - 26 + c * 6, y + 4 + r * 6, 6, 6, INK);
-  rect(x + 8, y + h - 24, 34, 8, RED); tri(x + 42, y + h - 24, x + 52, y + h - 20, x + 42, y + h - 16, RED);
-  disc(x + 16, y + h - 14, 4, INK); disc(x + 36, y + h - 14, 4, INK);
-  line(x + 8, y + h - 26, x + 20, y + h - 30, BLUE, 2);
-}
-function scCloud(x, y, w, h) { // cloud over server racks, one flashing red
-  rect(x, y, w, h, [40, 48, 84]);
-  disc(x + 20, y + 12, 9, WHITE); disc(x + 32, y + 10, 11, WHITE); disc(x + 44, y + 13, 8, WHITE);
-  rect(x + 8, y + h - 24, 18, 16, GREY); rect(x + w - 26, y + h - 24, 18, 16, GREY);
-  disc(x + 17, y + h - 20, 3, GREEN); disc(x + w - 17, y + h - 20, 3, RED);
-  line(x + 17, y + h - 16, x + 17, y + h - 10, GREEN, 1); line(x + w - 17, y + h - 16, x + w - 17, y + h - 10, RED, 1);
-}
-function scRocket(x, y, w, h) { // missile rising past a shield
-  rect(x, y, w, h, [196, 178, 205]);
-  tri(x + Math.floor(w / 2) - 4, y + 6, x + Math.floor(w / 2) + 4, y + 6, x + Math.floor(w / 2), y + 22, WHITE);
-  rect(x + Math.floor(w / 2) - 4, y + 22, 8, 14, RED);
-  tri(x + Math.floor(w / 2) - 10, y + 30, x + Math.floor(w / 2) - 4, y + 30, x + Math.floor(w / 2) - 4, y + 38, ORANGE);
-  tri(x + Math.floor(w / 2) + 4, y + 30, x + Math.floor(w / 2) + 10, y + 30, x + Math.floor(w / 2) + 4, y + 38, ORANGE);
-  disc(x + Math.floor(w / 2), y + h - 8, 4, GOLD);
-  rect(x + 6, y + h - 18, 14, 12, BLUE); tri(x + 6, y + h - 18, x + 20, y + h - 18, x + 13, y + h - 26, BLUE);
-}
-function scCrowd(x, y, w, h) { // march with banners and flags
-  rect(x, y, w, h, [214, 224, 238]); rect(x, y + h - 10, w, 10, GREY);
-  rect(x + 8, y + 6, 26, 11, GREEN); rect(x + w - 36, y + 4, 28, 11, GOLD);
-  for (let i = 0; i < 8; i++) { const cx = x + 10 + i * Math.floor((w - 16) / 8); disc(cx, y + h - 20, 4, BROWN); rect(cx - 4, y + h - 16, 8, 7, i % 2 ? TEAL : GOLD); }
-}
-function scPalace(x, y, w, h) { // government palace with flag
-  rect(x, y, w, h, SKY);
-  rect(x + 8, y + h - 26, w - 16, 18, SAND); tri(x + 6, y + h - 26, x + w - 6, y + h - 26, x + Math.floor(w / 2), y + 8, WHITE);
-  for (let i = 0; i < 3; i++) rect(x + 14 + i * Math.floor((w - 24) / 3), y + h - 22, 5, 12, INK);
-  line(x + Math.floor(w / 2), y + 4, x + Math.floor(w / 2), y + 14, INK, 1);
-  rect(x + Math.floor(w / 2) + 1, y + 4, 12, 7, GOLD); rect(x + Math.floor(w / 2) + 1, y + 6, 12, 3, BLUE);
-}
-function scPrison(x, y, w, h) { // prison bars and an open door
-  rect(x, y, w, h, [120, 124, 140]);
-  for (let i = 0; i < 5; i++) rect(x + 6 + i * Math.floor((w - 12) / 5), y + 4, 3, h - 8, INK);
-  rect(x + w - 20, y + 8, 14, h - 16, BROWN); disc(x + w - 12, y + Math.floor(h / 2), 2, GOLD);
-}
-function scCourt(x, y, w, h) { // courthouse columns and gavel
-  rect(x, y, w, h, SKY); tri(x + 6, y + 14, x + w - 6, y + 14, x + Math.floor(w / 2), y + 2, WHITE);
-  for (let i = 0; i < 4; i++) rect(x + 12 + i * Math.floor((w - 20) / 4), y + 16, 6, 22, WHITE);
-  rect(x + 6, y + 38, w - 12, 5, WHITE);
-  line(x + w - 24, y + 8, x + w - 8, y + 20, BROWN, 3);
-}
-const SCENES = { vote: scVote, summit: scSummit, oil: scOil, podium: scPodium, parliament: scParliament, chess: scChess, tennis: scTennis, race: scRace, cloud: scCloud, rocket: scRocket, crowd: scCrowd, palace: scPalace, prison: scPrison, court: scCourt };
-
-// ---- page ----
-rect(0, 0, W, H, PAPER);
-frame(6, 6, W - 12, H - 12, INK, 3);
-
-// masthead
-drawTextC(512, 16, 'THE SUNDAY MERIDIAN', 5, INK, true);
-rect(24, 52, W - 48, 3, RED);
-rect(24, 60, W - 48, 34, INK);
-drawTextC(512, 68, 'SUNDAY, 29 NOVEMBER 2026', 3, WHITE, true);
-drawTextC(512, 100, '43 STORIES - 6 CONTINENTS - ONE DAY', 2, RED, true);
-drawTextC(512, 118, 'EUROPE 13 - MIDDLE EAST 4 - ASIA 11 - AFRICA 1 - AMERICAS 6 - OCEANIA 2 - WORLD 6', 1, INK);
-
-// day in numbers
-const NUMS = [['38.7M', 'SPANIARDS VOTE TODAY'], ['176', 'SEATS FOR A MAJORITY'], ['2-2', 'CHESS AFTER 4 DRAWS'], ['13TH', 'CAREER POLE, RUSSELL'], ['$96.57', 'BRENT AHEAD OF OPEC+'], ['850', 'MAX LOK SABHA SEATS']];
-NUMS.forEach((n, i) => {
-  const x = 24 + i * 163;
-  rect(x, 132, 155, 44, WHITE); frame(x, 132, 155, 44, INK, 1);
-  drawTextC(x + 77, 138, n[0], 2, RED, true);
-  drawTextC(x + 77, 158, n[1], 1, INK);
-});
-
-// hero panels
-const HEROES = [
-  { s: 'vote', place: 'MADRID, SPAIN', head: 'SPAIN VOTES TODAY', sub: 'SNAP ELECTION - 38.7M VOTERS - PP AND VOX EYE 176-SEAT MAJORITY' },
-  { s: 'summit', place: 'ANCHORAGE, ALASKA', head: 'TRUMP MEETS PUTIN TODAY', sub: 'CEASEFIRE ON THE TABLE - 11:30 LOCAL - ZELENSKYY LEFT OUT' },
-  { s: 'oil', place: 'VIENNA', head: 'OPEC+ MEETS ON 2027 QUOTAS', sub: 'ROLLOVER EXPECTED INTO Q1 2027 - BRENT 96.57 - UAE ABSENT' }
-];
-HEROES.forEach((hh, i) => {
-  const x = 24 + i * 328, y = 186, w = 320, h = 188;
-  rect(x, y, w, h, WHITE); frame(x, y, w, h, INK, 2);
-  SCENES[hh.s](x + 4, y + 4, w - 8, 92);
-  drawText(x + 10, y + 102, hh.place, 1, RED, true);
-  wrapText(x + 10, y + 114, hh.head, 24, 2, INK, 17, true);
-  wrapText(x + 10, y + 152, hh.sub, 48, 1, DARK, 10);
-});
-
-// grid of 12
-const GRID = [
-  { s: 'podium', place: 'JERUSALEM', head: 'UNITY TALKS DUE TODAY', sub: 'NETANYAHU OFFERS EISENKOT PM-FIRST ROTATION' },
-  { s: 'parliament', place: 'NEW DELHI', head: 'DELIMITATION SPLIT', sub: 'DMK BACKS BILL - 97 MPS GET NEW SEATS - BLOC TO OPPOSE' },
-  { s: 'chess', place: 'GENEVA', head: 'CHESS STAYS LEVEL 2-2', sub: 'GAME 4 DRAWN - GAME 5 TODAY AT 15:00 CET' },
-  { s: 'tennis', place: 'BOLOGNA', head: 'DAVIS CUP FINAL TODAY', sub: 'ITALY V SPAIN 15:00 CET - SPAIN BEAT GB 2-0' },
-  { s: 'race', place: 'LUSAIL', head: 'RUSSELL ON POLE', sub: '1:21.695 BEATS ANTONELLI BY 0.128 - RACE TODAY' },
-  { s: 'cloud', place: 'WASHINGTON', head: 'USAF CLOUD BREACHED', sub: 'HACKERS GOT INTO CLOUD ONE - CRITICAL PARTS NOT HIT' },
-  { s: 'rocket', place: 'ANKARA', head: 'TURKEY FLAGS BRAHMOS SALE', sub: 'SECURITY FEARS AT UNSC OVER INDIA-CYPRUS DEAL' },
-  { s: 'crowd', place: 'BRASILIA', head: 'BRAZILIANS DUPED', sub: 'NYT: LURED BY HIGH PAY INTO FIGHTING FOR RUSSIA' },
-  { s: 'crowd', place: 'PARIS', head: 'VIGILANTES FUEL UNREST', sub: 'NYT: FAR-RIGHT GROUPS FUEL FRANCES STREET UNREST' },
-  { s: 'palace', place: 'CARACAS', head: 'VENEZUELAS CAPITULATION', sub: 'NYT ON THE RODRIGUEZ TRIO AND THE US TURN' },
-  { s: 'prison', place: 'DAMASCUS', head: 'FREED, STILL TRAPPED', sub: 'NYT: OUT OF A SYRIAN PRISON, STILL HAUNTED' },
-  { s: 'court', place: 'MANILA', head: 'DUTERTE TRIAL DAY 46', sub: 'SARA IMPEACHMENT HEARING TODAY - ICC TRIAL MONDAY' }
-];
-GRID.forEach((g, i) => {
-  const col = i % 4, row = Math.floor(i / 4);
-  const x = 24 + col * 247, y = 382 + row * 99, w = 239, h = 93;
-  rect(x, y, w, h, WHITE); frame(x, y, w, h, GREY, 1);
-  SCENES[g.s](x + 4, y + 4, 62, 44);
-  drawText(x + 72, y + 6, g.place, 1, RED, true);
-  wrapText(x + 72, y + 18, g.head, 12, 2, INK, 16, true);
-  wrapText(x + 8, y + 56, g.sub, 36, 1, DARK, 9);
-});
-
-// map + timeline row
-const MY = 682;
-drawText(24, MY, 'WHERE IT HAPPENED', 2, INK, true);
-rect(24, MY + 20, 500, 120, SEA); frame(24, MY + 20, 500, 120, INK, 1);
-// crude continents
-rect(52, MY + 44, 74, 32, LAND); rect(84, MY + 74, 34, 38, LAND); // Americas
-rect(238, MY + 34, 62, 24, LAND); rect(252, MY + 58, 44, 48, LAND); // Europe/Africa
-rect(308, MY + 34, 118, 32, LAND); rect(340, MY + 64, 40, 22, LAND); // Asia
-rect(432, MY + 92, 48, 20, LAND); // Oceania
-const DOTS = [[300, 44], [70, 40], [320, 42], [340, 62], [390, 58], [310, 46], [318, 52], [355, 66], [110, 62], [335, 52], [130, 92], [440, 72]];
-DOTS.forEach((d, i) => { const cx = 24 + d[0], cy = MY + 20 + d[1]; disc(cx, cy, 7, RED); const s = String(i + 1); drawText(cx - Math.floor(textW(s, 1) / 2), cy - 3, s, 1, WHITE, true); });
-drawText(24, MY + 146, '1 MADRID 2 ANCHORAGE 3 VIENNA 4 JERUSALEM 5 DELHI 6 GENEVA', 1, INK);
-drawText(24, MY + 156, '7 BOLOGNA 8 LUSAIL 9 WASHINGTON 10 ANKARA 11 CARACAS 12 MANILA', 1, INK);
-
-drawText(544, MY, 'BY THE CLOCK - UTC', 2, INK, true);
-const CLOCK = ['08:00 SPAIN POLLS OPEN - 38.7M VOTERS', '13:00 OPEC+ MINISTERS MEET IN VIENNA', '14:00 CHESS GAME 5 BEGINS IN GENEVA', '14:00 DAVIS CUP FINAL - ITALY V SPAIN', '16:30 ARSENAL V MAN CITY AT EMIRATES', '18:40 CATHERINE FILM AIRS ON BBC ONE', '19:00 SPAIN POLLS CLOSE', '20:30 TRUMP AND PUTIN MEET IN ANCHORAGE', '21:30 SPAIN PROVISIONAL RESULTS DUE'];
-CLOCK.forEach((c, i) => drawText(544, MY + 22 + i * 14, c, 1, i % 2 ? DARK : INK));
-
-// also on Sunday — 28 one-liners, two columns of 14
-drawText(24, 856, 'ALSO ON SUNDAY', 2, RED, true);
-const ALSO = [
-  'SOMALIA LAUNCHES DROUGHT PLATFORM',
-  "NZ NAME TEST SQUAD - O'ROURKE RETURNS",
-  'LYON AXED FROM AUSSIE SQUAD AFTER 13 YEARS',
-  'ARSENAL V MAN CITY TODAY, 16:30 UTC',
-  'COMO V JUVENTUS TONIGHT, 20:45 CET',
-  'DEPOR V BARCA TODAY, 16:15 CET',
-  'REAL MADRID LOSE 1-2 TO ALAVES AT HOME',
-  'PSG WIN 9 IN A ROW - DEMBELE SCORES',
-  'PALMEIRAS WIN LIBERTADORES, BEAT ESTUDIANTES 1-0',
-  'PANT TOPS WTC SIXES - OVERTAKES STOKES',
-  'KAPIL DEV QUESTIONS SIRAJ TEST SNUB',
-  'AAP: BILL KEEPS BJP IN POWER 25 YEARS',
-  'HARYANA HONEYTRAP PROBE - INDIA TO TAP THAI COPS',
-  'J+K LAW UNIVERSITY NOTIFIED - HQ BUDGAM',
-  'DENMARK EYES DEFENCE TIES WITH INDIA',
-  'INDIA POISED TO GAIN FROM SHIP RECYCLING SURGE',
-  'PENSION FUNDS URGED INTO INDIA VC MARKET',
-  'ECUADOR VOTES TODAY - POLLING STATIONS MOVED',
-  'CATHERINE FILM AIRS TONIGHT ON BBC ONE',
-  'DUTERTE TRIAL OPENS MONDAY - SARA SELLS HOMES',
-  "GUKESH 'ALMOST RECOVERED' AFTER GAME 4",
-  'NVIDIA PAUSES SE ASIA AI SHIPMENTS - WSJ',
-  'DINOSAURS MAY HAVE EATEN PREY DIFFERENTLY',
-  'UNOFFICIAL GTA 6 PC PORT MAKES PROGRESS',
-  'RETAILER LEAKS APPLE HOMEPOD MINI 2',
-  'WORDLE #1989 - SUNDAY PUZZLE HINTS OUT',
-  'F1 STANDS BY QATAR FINALE - ABU DHABI NEXT',
-  'UP BJP CHIEF: BACKERS OF TERROR MISS SECURITY'
-];
-ALSO.forEach((a, i) => {
-  const col = i < 14 ? 0 : 1, row = i < 14 ? i : i - 14;
-  drawText(24 + col * 500, 876 + row * 8, (i + 16) + '. ' + a, 1, INK);
-});
-
-// footer
-rect(24, 988, W - 48, 2, INK);
-drawText(24, 993, 'SOURCES: REUTERS - AP - AFP - BBC - AL JAZEERA - BLOOMBERG - NYT - THE HINDU - ATP - FIDE', 1, INK);
-drawText(24, 1003, 'DATE CHECK: LEFT OUT AS FIRST REPORTED 28 NOV OR EARLIER - LA QUAKE, KUNAR BLAST, MYANMAR STRIKES, TAIWAN VOTE, MACYS PARADE, NZ FINAL COUNT.', 1, GREY);
-
-fs.writeFileSync(__dirname + '/entry.png', encodePNG());
-console.log('wrote entry.png');
+render();
+const png = encodePng();
+const target = path.join(__dirname, 'entry.png');
+fs.writeFileSync(target, png);
+console.log('wrote ' + target + ' (' + png.length + ' bytes)');
